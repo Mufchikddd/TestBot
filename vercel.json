@@ -1,5 +1,5 @@
 {
   "functions": {
-    "api/summarize.py": { "maxDuration": 30 }
+    "api/summarize.py": { "maxDuration": 60 }
   }
 }
