@@ -127,6 +127,8 @@
         body: JSON.stringify({ initData: tg ? tg.initData : "", url, question })
       });
       const data = await resp.json();
+      if (!data.ok) { showStatus(data.error || "Ошибка.", "error"); return; }
+      if (data.url !== currentUrl) {
         currentUrl = data.url;
         $("empty").style.display = "none";
         $("frame").style.display = "block";

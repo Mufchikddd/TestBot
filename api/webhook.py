@@ -1,7 +1,6 @@
 import json
 import os
 import re
-import sys
 from http.server import BaseHTTPRequestHandler
 from urllib import request as urlrequest
 from urllib.parse import quote
@@ -57,6 +56,7 @@ def handle_update(update):
         })
         return
 
+    url = match.group(0)
     tg("sendMessage", {
         "chat_id": chat_id,
         "text": "Готово, жми кнопку:",
