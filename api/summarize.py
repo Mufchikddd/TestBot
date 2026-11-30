@@ -18,9 +18,17 @@ from _blocklist import BLOCKED_MESSAGE, is_blocked  # noqa: E402
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 
-VERSION = "2026-12-01-nvidia-autofallback"
+VERSION = "2026-12-01-fast"
+_DEADLINE = [0.0]
+
+
+def remaining():
+    """Сколько секунд осталось до лимита функции Vercel (60 с)."""
+    return _DEADLINE[0] - time.time()
+
 MAX_BYTES = int(os.environ.get("MAX_BYTES", 6_000_000))   # сколько байт страницы скачивать
-MAX_TEXT = int(os.environ.get("MAX_TEXT", 120_000))       # сколько символов текста отдавать модели
+MAX_TEXT = int(os.environ.get("MAX_TEXT", 120_000))       # сколько символов текста читаем со страницы
+NVIDIA_MAX_TEXT = int(os.environ.get("NVIDIA_MAX_TEXT", 30_000))  # сколько из них отдаём NVIDIA (больше = медленнее)
 MAX_HOPS = 5
 
 SYSTEM_PROMPT = (
@@ -200,7 +208,7 @@ def _gemini_call(model, body):
         data=json.dumps(body).encode("utf-8"),
         headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY},
     )
-    with urlrequest.urlopen(req, timeout=50) as resp:
+    with urlrequest.urlopen(req, timeout=max(8, min(45, remaining() - 3))) as resp:
         data = json.loads(resp.read())
     return parse_answer(data["candidates"][0]["content"]["parts"][0]["text"])
 
@@ -280,9 +288,10 @@ NVIDIA_MODEL = os.environ.get("NVIDIA_MODEL", "")
 
 
 NVIDIA_DEFAULT_MODELS = [
+    "meta/llama-3.3-70b-instruct",
+    "meta/llama-3.1-8b-instruct",
     "nvidia/nemotron-3-super-120b-a12b",
     "moonshotai/kimi-k2.6",
-    "nvidia/llama-3.1-nemotron-ultra-253b-v1",
 ]
 _nvidia_working = None
 
@@ -294,7 +303,7 @@ def _nvidia_call(model, body_base):
         data=json.dumps(body).encode("utf-8"),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {NVIDIA_API_KEY}"},
     )
-    with urlrequest.urlopen(req, timeout=50) as resp:
+    with urlrequest.urlopen(req, timeout=max(8, min(30, remaining() - 3))) as resp:
         data = json.loads(resp.read())
     return parse_answer(data["choices"][0]["message"]["content"])
 
@@ -321,13 +330,14 @@ def _nvidia_discover():
 
 def ask_nvidia(url, title, page_text, question):
     global _nvidia_working
+    page_text = page_text[:NVIDIA_MAX_TEXT]
     body_base = {
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": build_prompt(url, title, page_text, question)},
         ],
         "temperature": 0.3,
-        "max_tokens": 1200,
+        "max_tokens": 700,
         "stream": False,
     }
     candidates = []
@@ -364,8 +374,10 @@ def ask_nvidia(url, title, page_text, question):
         except UserError:
             raise
         except Exception as exc:
-            print("nvidia failure:", repr(exc))
-            raise UserError(f"NVIDIA не ответил вовремя ({type(exc).__name__}). Попробуй модель побыстрее.", 502)
+            last_error = f"{model}: {type(exc).__name__}"
+            print("nvidia failure:", last_error)
+            if remaining() < 18:
+                raise UserError(f"NVIDIA не успел ответить ({last_error}). Страница большая или модель медленная.", 502)
         if not candidates and not discovered:
             discovered = True
             candidates = [m for m in _nvidia_discover() if m not in tried][:4]
@@ -383,6 +395,7 @@ def ask_ai(url, title, page_text, question):
 # ---------- HTTP ----------
 
 def process(payload):
+    _DEADLINE[0] = time.time() + 55
     if not check_init_data(payload.get("initData", "")):
         raise UserError("Открой приложение через бота в Telegram.", 403)
     url = str(payload.get("url", "")).strip()[:2000]
@@ -390,6 +403,8 @@ def process(payload):
     if not url:
         raise UserError("Вставь ссылку.")
     final_url, (title, text) = fetch_page(url)
+    if payload.get("check"):
+        return {"ok": True, "title": title, "url": final_url}
     if not text:
         raise UserError("На странице нет текста, который можно прочитать.")
     answer = ask_ai(final_url, title, text, question)
