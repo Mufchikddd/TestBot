@@ -19,7 +19,6 @@
   body { background: var(--bg); color: var(--text); display: flex; flex-direction: column;
          font: 15px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; }
 
-  /* верхняя строка с адресом */
   .bar { display: flex; gap: 8px; padding: 10px; background: var(--card); }
   .bar input { flex: 1; min-width: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid transparent;
                background: var(--bg); color: var(--text); font-size: 15px; outline: none; }
@@ -28,13 +27,11 @@
                 color: var(--accent-text); font-size: 15px; font-weight: 600; }
   .bar button:disabled { opacity: .5; }
 
-  /* область страницы */
   .stage { position: relative; flex: 1; min-height: 0; }
   iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; display: none; }
   .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
            text-align: center; padding: 24px; color: var(--hint); }
 
-  /* виджет сверху */
   .widget { position: absolute; left: 10px; right: 10px; top: 10px; z-index: 5; background: var(--card);
             border-radius: 16px; box-shadow: 0 8px 28px rgba(0,0,0,.35); overflow: hidden;
             transform: translateY(-140%); opacity: 0; transition: transform .35s ease, opacity .25s ease; }
@@ -46,23 +43,25 @@
   .w-short.error { color: #ff7b7b; font-weight: 500; }
   .w-short.loading { color: var(--hint); font-weight: 500; animation: pulse 1.2s infinite; }
   @keyframes pulse { 50% { opacity: .45; } }
-  .w-actions { padding: 0 14px 12px; }
-  .w-actions button { width: 100%; padding: 9px; border: 0; border-radius: 10px; background: var(--bg);
+  .w-actions { display: flex; gap: 8px; padding: 0 14px 12px; }
+  .w-actions button { flex: 1; padding: 9px; border: 0; border-radius: 10px; background: var(--bg);
                       color: var(--text); font-size: 14px; font-weight: 600; }
+  .w-actions button.on { background: var(--accent); color: var(--accent-text); }
   .w-full { max-height: 0; overflow: hidden; transition: max-height .35s ease; }
   .widget.open .w-full { max-height: 62vh; overflow-y: auto; }
-  .w-full-inner { padding: 0 14px 12px; white-space: pre-wrap; word-wrap: break-word; color: var(--text); }
-  .w-ask { display: none; gap: 8px; padding: 0 14px 14px; }
+  .w-full-inner { padding: 0 14px 12px; white-space: pre-wrap; word-wrap: break-word; }
+  .w-ask { display: none; gap: 8px; padding: 0 14px 12px; }
   .widget.open .w-ask { display: flex; }
   .w-ask input { flex: 1; min-width: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid transparent;
                  background: var(--bg); color: var(--text); font-size: 15px; outline: none; }
   .w-ask button { padding: 0 14px; border: 0; border-radius: 10px; background: var(--accent);
                   color: var(--accent-text); font-weight: 600; }
+  .w-note { padding: 0 14px 10px; font-size: 12px; color: var(--hint); display: none; }
 
-  /* свёрнутая плашка, когда виджет закрыт */
   .chip { position: absolute; top: 10px; right: 10px; z-index: 4; display: none; padding: 8px 14px; border: 0;
           border-radius: 999px; background: var(--accent); color: var(--accent-text); font-weight: 600;
           box-shadow: 0 4px 14px rgba(0,0,0,.35); }
+  .chip.new::after { content: " •"; color: #ffd84d; }
 </style>
 </head>
 <body>
@@ -72,7 +71,7 @@
   </div>
 
   <div class="stage">
-    <div class="empty" id="empty">Вставь ссылку сверху. Страница откроется здесь, а Gemini покажет главное в маленьком виджете. Тесты и квизы открывать нельзя.</div>
+    <div class="empty" id="empty">Вставь ссылку сверху. Страница откроется здесь, а ИИ покажет главное в маленьком виджете.</div>
     <iframe id="frame" sandbox="allow-scripts allow-same-origin allow-forms allow-popups" referrerpolicy="no-referrer"></iframe>
 
     <button class="chip" id="chip">Главное</button>
@@ -80,13 +79,15 @@
     <div class="widget" id="widget">
       <div class="w-head"><span>Главное</span><button class="w-close" id="close" aria-label="Закрыть">×</button></div>
       <div class="w-short loading" id="short">Читаю страницу...</div>
+      <div class="w-note" id="note"></div>
       <div class="w-full"><div class="w-full-inner" id="full"></div></div>
-      <div class="w-ask" id="ask">
+      <div class="w-ask">
         <input id="q" type="text" placeholder="Вопрос по странице">
         <button id="askBtn">Спросить</button>
       </div>
       <div class="w-actions" id="actions" style="display:none">
         <button id="toggle">Развернуть</button>
+        <button id="watch">Следить: выкл</button>
       </div>
     </div>
   </div>
@@ -95,12 +96,18 @@
   const tg = window.Telegram && Telegram.WebApp;
   if (tg) { tg.ready(); tg.expand(); }
   const $ = (id) => document.getElementById(id);
+
+  const WATCH_EVERY_MS = 60000;   // как часто проверять страницу на изменения
   let currentUrl = "";
   let lastChecked = "";
+  let lastHash = "";
+  let busy = false;
+  let watching = false;
+  let watchTimer = null;
 
   function setWidget(state) {
     const w = $("widget");
-    if (state === "show") { w.classList.add("show"); $("chip").style.display = "none"; }
+    if (state === "show") { w.classList.add("show"); $("chip").style.display = "none"; $("chip").classList.remove("new"); }
     if (state === "hide") { w.classList.remove("show"); $("chip").style.display = currentUrl ? "block" : "none"; }
   }
   function setOpen(open) {
@@ -112,29 +119,36 @@
     s.className = "w-short " + (cls || "");
     s.textContent = text;
   }
+  function note(text) {
+    $("note").style.display = text ? "block" : "none";
+    $("note").textContent = text || "";
+  }
 
-  async function run(question) {
+  async function call(url, question, extra) {
+    const resp = await fetch("/api/summarize", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(Object.assign({ initData: tg ? tg.initData : "", url, question }, extra || {}))
+    });
+    return resp.json();
+  }
+
+  async function run(question, reason) {
     const url = $("url").value.trim();
     if (!url) { setWidget("show"); showStatus("Вставь ссылку.", "error"); $("actions").style.display = "none"; return; }
+    if (busy) return;
+    busy = true;
     $("go").disabled = $("askBtn").disabled = true;
     setOpen(false);
-    $("actions").style.display = "none";
-    showStatus("Читаю страницу...", "loading");
-    setWidget("show");
+    if (!reason) setWidget("show");
+    showStatus(reason === "changed" ? "Страница изменилась, ИИ читает заново..." : "Читаю страницу...", "loading");
     try {
-      const call = async (extra) => {
-        const resp = await fetch("/api/summarize", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(Object.assign({ initData: tg ? tg.initData : "", url, question }, extra))
-        });
-        return resp.json();
-      };
-      // 1) быстрая проверка: сервер смотрит ссылку (в том числе запрещённые сайты) и страница сразу открывается
-      if (!question || url !== lastChecked) {
-        const chk = await call({ check: true });
+      // 1) быстрая проверка: сервер проверяет ссылку, и страница сразу открывается
+      if (!question && url !== lastChecked) {
+        const chk = await call(url, "", { check: true });
         if (!chk.ok) { showStatus(chk.error || "Ошибка.", "error"); return; }
         lastChecked = url;
+        lastHash = chk.hash || "";
         currentUrl = chk.url;
         $("empty").style.display = "none";
         $("frame").style.display = "block";
@@ -142,25 +156,52 @@
         showStatus("ИИ читает страницу...", "loading");
       }
       // 2) ответ ИИ
-      const data = await call({});
+      const data = await call(url, question);
       if (!data.ok) { showStatus(data.error || "Ошибка.", "error"); return; }
+      if (data.hash) lastHash = data.hash;
       showStatus(data.short, "");
       $("full").textContent = data.full;
-      $("actions").style.display = "block";
-      $("ask").style.display = "";
+      $("actions").style.display = "flex";
+      if (reason === "changed") {
+        note("Обновлено " + new Date().toLocaleTimeString().slice(0, 5) + ": текст страницы изменился.");
+        if (!$("widget").classList.contains("show")) $("chip").classList.add("new");
+      } else {
+        note("");
+      }
     } catch (e) {
       showStatus("Нет связи с сервером.", "error");
     } finally {
+      busy = false;
       $("go").disabled = $("askBtn").disabled = false;
     }
   }
 
-  $("go").onclick = () => run("");
-  $("url").addEventListener("keydown", (e) => { if (e.key === "Enter") run(""); });
+  // слежение: раз в минуту сервер заново читает страницу; если текст поменялся, ИИ отвечает заново
+  async function checkForChanges() {
+    if (!watching || busy || !lastChecked || document.hidden) return;
+    try {
+      const chk = await call(lastChecked, "", { check: true });
+      if (chk.ok && chk.hash && lastHash && chk.hash !== lastHash) {
+        lastHash = chk.hash;
+        run("", "changed");
+      }
+    } catch (e) { /* сеть пропала, попробуем в следующий раз */ }
+  }
+  function setWatch(on) {
+    watching = on;
+    $("watch").textContent = on ? "Следить: вкл" : "Следить: выкл";
+    $("watch").classList.toggle("on", on);
+    clearInterval(watchTimer);
+    if (on) watchTimer = setInterval(checkForChanges, WATCH_EVERY_MS);
+  }
+
+  $("go").onclick = () => { lastChecked = ""; run(""); };
+  $("url").addEventListener("keydown", (e) => { if (e.key === "Enter") { lastChecked = ""; run(""); } });
   $("toggle").onclick = () => setOpen(!$("widget").classList.contains("open"));
+  $("watch").onclick = () => setWatch(!watching);
   $("close").onclick = () => setWidget("hide");
   $("chip").onclick = () => setWidget("show");
-  $("askBtn").onclick = () => { const q = $("q").value.trim(); if (q) { setOpen(false); run(q); } };
+  $("askBtn").onclick = () => { const q = $("q").value.trim(); if (q) run(q); };
   $("q").addEventListener("keydown", (e) => { if (e.key === "Enter") $("askBtn").click(); });
 
   const preset = new URLSearchParams(location.search).get("u");

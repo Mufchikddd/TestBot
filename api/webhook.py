@@ -1,13 +1,9 @@
 import json
 import os
 import re
-import sys
 from http.server import BaseHTTPRequestHandler
 from urllib import request as urlrequest
 from urllib.parse import quote
-
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _blocklist import BLOCKED_MESSAGE, is_blocked  # noqa: E402
 
 TOKEN = os.environ.get("BOT_TOKEN", "")
 SECRET = os.environ.get("WEBHOOK_SECRET", "")
@@ -17,8 +13,7 @@ URL_RE = re.compile(r"https://\S+")
 WELCOME = (
     "Привет! Это мини-браузер с помощником Gemini.\n\n"
     "Нажми кнопку, вставь ссылку на сайт, и я сделаю краткое содержание "
-    "или отвечу на твой вопрос по странице. Можно и просто прислать ссылку сюда.\n\n"
-    "Тесты и квизы открывать нельзя."
+    "или отвечу на твой вопрос по странице. Можно и просто прислать ссылку сюда."
 )
 
 
@@ -61,10 +56,6 @@ def handle_update(update):
         return
 
     url = match.group(0)
-    if is_blocked(url):
-        tg("sendMessage", {"chat_id": chat_id, "text": BLOCKED_MESSAGE})
-        return
-
     tg("sendMessage", {
         "chat_id": chat_id,
         "text": "Готово, жми кнопку:",
