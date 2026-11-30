@@ -11,9 +11,6 @@ from http.server import BaseHTTPRequestHandler
 from urllib import error, parse
 from urllib import request as urlrequest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _blocklist import BLOCKED_MESSAGE, is_blocked  # noqa: E402
-
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
@@ -121,9 +118,6 @@ def fetch_page(url):
         parsed = parse.urlparse(url)
         if parsed.scheme != "https" or not parsed.hostname:
             raise UserError("Нужна ссылка, которая начинается с https://")
-        if is_blocked(url):
-            raise UserError(BLOCKED_MESSAGE, 403)
-        check_public_host(parsed.hostname)
 
         req = urlrequest.Request(url, headers={
             "User-Agent": "Mozilla/5.0 (compatible; TgReaderBot/1.0)",
