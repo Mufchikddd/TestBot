@@ -96,6 +96,7 @@
   if (tg) { tg.ready(); tg.expand(); }
   const $ = (id) => document.getElementById(id);
   let currentUrl = "";
+  let lastChecked = "";
 
   function setWidget(state) {
     const w = $("widget");
@@ -121,19 +122,28 @@
     showStatus("Читаю страницу...", "loading");
     setWidget("show");
     try {
-      const resp = await fetch("/api/summarize", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ initData: tg ? tg.initData : "", url, question })
-      });
-      const data = await resp.json();
-      if (!data.ok) { showStatus(data.error || "Ошибка.", "error"); return; }
-      if (data.url !== currentUrl) {
-        currentUrl = data.url;
+      const call = async (extra) => {
+        const resp = await fetch("/api/summarize", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(Object.assign({ initData: tg ? tg.initData : "", url, question }, extra))
+        });
+        return resp.json();
+      };
+      // 1) быстрая проверка: сервер смотрит ссылку (в том числе запрещённые сайты) и страница сразу открывается
+      if (!question || url !== lastChecked) {
+        const chk = await call({ check: true });
+        if (!chk.ok) { showStatus(chk.error || "Ошибка.", "error"); return; }
+        lastChecked = url;
+        currentUrl = chk.url;
         $("empty").style.display = "none";
         $("frame").style.display = "block";
         $("frame").src = currentUrl;      // страница открывается только после проверки сервером
+        showStatus("ИИ читает страницу...", "loading");
       }
+      // 2) ответ ИИ
+      const data = await call({});
+      if (!data.ok) { showStatus(data.error || "Ошибка.", "error"); return; }
       showStatus(data.short, "");
       $("full").textContent = data.full;
       $("actions").style.display = "block";
