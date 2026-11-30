@@ -18,7 +18,7 @@ from _blocklist import BLOCKED_MESSAGE, is_blocked  # noqa: E402
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 
-VERSION = "2026-12-01-nvidia-bigpages"
+VERSION = "2026-12-01-nvidia-autofallback"
 MAX_BYTES = int(os.environ.get("MAX_BYTES", 6_000_000))   # сколько байт страницы скачивать
 MAX_TEXT = int(os.environ.get("MAX_TEXT", 120_000))       # сколько символов текста отдавать модели
 MAX_HOPS = 5
@@ -279,11 +279,49 @@ NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "")
 NVIDIA_MODEL = os.environ.get("NVIDIA_MODEL", "")
 
 
+NVIDIA_DEFAULT_MODELS = [
+    "nvidia/nemotron-3-super-120b-a12b",
+    "moonshotai/kimi-k2.6",
+    "nvidia/llama-3.1-nemotron-ultra-253b-v1",
+]
+_nvidia_working = None
+
+
+def _nvidia_call(model, body_base):
+    body = dict(body_base, model=model)
+    req = urlrequest.Request(
+        "https://integrate.api.nvidia.com/v1/chat/completions",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {NVIDIA_API_KEY}"},
+    )
+    with urlrequest.urlopen(req, timeout=50) as resp:
+        data = json.loads(resp.read())
+    return parse_answer(data["choices"][0]["message"]["content"])
+
+
+def _nvidia_discover():
+    """Спрашивает у NVIDIA список доступных чат-моделей."""
+    try:
+        req = urlrequest.Request(
+            "https://integrate.api.nvidia.com/v1/models",
+            headers={"Authorization": f"Bearer {NVIDIA_API_KEY}"},
+        )
+        with urlrequest.urlopen(req, timeout=10) as resp:
+            items = json.loads(resp.read()).get("data", [])
+    except Exception:
+        return []
+    bad = ("embed", "rerank", "guard", "safety", "reward", "vision", "-vl", "vlm", "parse",
+           "clip", "retriev", "image", "audio", "asr", "tts", "fuyu", "diffusion", "translate")
+    good = ("nemotron", "llama", "kimi", "glm", "qwen", "deepseek", "mistral")
+    names = [m.get("id", "") for m in items]
+    names = [n for n in names if n and any(g in n.lower() for g in good) and not any(x in n.lower() for x in bad)]
+    names.sort(key=lambda n: (0 if "instruct" in n.lower() else 1, n))
+    return names
+
+
 def ask_nvidia(url, title, page_text, question):
-    if not NVIDIA_MODEL:
-        raise UserError("Не задана переменная NVIDIA_MODEL (id модели с build.nvidia.com).", 500)
-    body = {
-        "model": NVIDIA_MODEL,
+    global _nvidia_working
+    body_base = {
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": build_prompt(url, title, page_text, question)},
@@ -292,31 +330,47 @@ def ask_nvidia(url, title, page_text, question):
         "max_tokens": 1200,
         "stream": False,
     }
-    req = urlrequest.Request(
-        "https://integrate.api.nvidia.com/v1/chat/completions",
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {NVIDIA_API_KEY}"},
-    )
-    try:
-        with urlrequest.urlopen(req, timeout=50) as resp:
-            data = json.loads(resp.read())
-        return parse_answer(data["choices"][0]["message"]["content"])
-    except error.HTTPError as exc:
+    candidates = []
+    if _nvidia_working:
+        candidates.append(_nvidia_working)
+    if NVIDIA_MODEL:
+        candidates.append(NVIDIA_MODEL)
+    candidates += NVIDIA_DEFAULT_MODELS
+
+    tried, last_error, discovered = [], "", False
+    while candidates:
+        model = candidates.pop(0)
+        if model in tried:
+            continue
+        tried.append(model)
         try:
-            details = json.loads(exc.read()).get("detail") or ""
-        except Exception:
-            details = ""
-        print("nvidia error:", exc.code, details, "model:", NVIDIA_MODEL)
-        if exc.code in (401, 403):
-            raise UserError("Ключ NVIDIA не подошёл. Проверь NVIDIA_API_KEY в Vercel.", 502)
-        if exc.code == 429:
-            raise UserError("Лимит NVIDIA на сейчас исчерпан, попробуй позже.", 429)
-        raise UserError(f"NVIDIA вернул ошибку {exc.code} (модель {NVIDIA_MODEL}). {str(details)[:150]}", 502)
-    except UserError:
-        raise
-    except Exception as exc:
-        print("nvidia failure:", repr(exc))
-        raise UserError(f"NVIDIA не ответил: {type(exc).__name__}", 502)
+            result = _nvidia_call(model, body_base)
+            _nvidia_working = model
+            return result
+        except error.HTTPError as exc:
+            try:
+                details = str(json.loads(exc.read()).get("detail") or "")
+            except Exception:
+                details = ""
+            last_error = f"{model}: {exc.code} {details[:120]}"
+            print("nvidia error:", last_error)
+            if exc.code in (401, 403):
+                raise UserError("Ключ NVIDIA не подошёл. Проверь NVIDIA_API_KEY в Vercel.", 502)
+            if exc.code == 429:
+                raise UserError("Лимит NVIDIA на сейчас исчерпан, попробуй позже.", 429)
+            if exc.code not in (400, 404, 410, 422):
+                raise UserError(f"NVIDIA вернул ошибку {exc.code}. {details[:150]}", 502)
+            # 404/410: модель недоступна или устарела, пробуем следующую
+        except UserError:
+            raise
+        except Exception as exc:
+            print("nvidia failure:", repr(exc))
+            raise UserError(f"NVIDIA не ответил вовремя ({type(exc).__name__}). Попробуй модель побыстрее.", 502)
+        if not candidates and not discovered:
+            discovered = True
+            candidates = [m for m in _nvidia_discover() if m not in tried][:4]
+
+    raise UserError(f"Ни одна модель NVIDIA не подошла. Последняя ошибка: {last_error}", 502)
 
 
 def ask_ai(url, title, page_text, question):
