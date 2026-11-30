@@ -18,7 +18,7 @@ from _blocklist import BLOCKED_MESSAGE, is_blocked  # noqa: E402
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 
-VERSION = "2026-12-01-fast"
+VERSION = "2026-12-01-fastpick"
 _DEADLINE = [0.0]
 
 
@@ -308,8 +308,24 @@ def _nvidia_call(model, body_base):
     return parse_answer(data["choices"][0]["message"]["content"])
 
 
-def _nvidia_discover():
-    """Спрашивает у NVIDIA список доступных чат-моделей."""
+def _nvidia_speed(name):
+    """Чем меньше число, тем быстрее модель (по признакам в названии)."""
+    n = name.lower()
+    score = 50
+    for fast in ("nano", "mini", "flash", "small", "lite", "-8b", "-7b", "-9b", "-12b", "-14b", "-3b", "-1b"):
+        if fast in n:
+            score -= 30
+            break
+    if "instruct" in n:
+        score -= 10
+    for slow in ("pro", "ultra", "reason", "think", "-253b", "-405b", "-550b", "-480b", "-671b", "-235b", "k2", "k3", "r1"):
+        if slow in n:
+            score += 40
+    return score
+
+
+def _nvidia_list_models():
+    """Все чат-модели, которые NVIDIA отдаёт этому ключу."""
     try:
         req = urlrequest.Request(
             "https://integrate.api.nvidia.com/v1/models",
@@ -320,12 +336,14 @@ def _nvidia_discover():
     except Exception:
         return []
     bad = ("embed", "rerank", "guard", "safety", "reward", "vision", "-vl", "vlm", "parse",
-           "clip", "retriev", "image", "audio", "asr", "tts", "fuyu", "diffusion", "translate")
-    good = ("nemotron", "llama", "kimi", "glm", "qwen", "deepseek", "mistral")
+           "clip", "retriev", "image", "audio", "asr", "tts", "fuyu", "diffusion", "translate", "coder")
     names = [m.get("id", "") for m in items]
-    names = [n for n in names if n and any(g in n.lower() for g in good) and not any(x in n.lower() for x in bad)]
-    names.sort(key=lambda n: (0 if "instruct" in n.lower() else 1, n))
-    return names
+    names = [n for n in names if n and not any(x in n.lower() for x in bad)]
+    return sorted(names, key=lambda n: (_nvidia_speed(n), n))
+
+
+def _nvidia_discover():
+    return _nvidia_list_models()
 
 
 def ask_nvidia(url, title, page_text, question):
@@ -380,7 +398,7 @@ def ask_nvidia(url, title, page_text, question):
                 raise UserError(f"NVIDIA не успел ответить ({last_error}). Страница большая или модель медленная.", 502)
         if not candidates and not discovered:
             discovered = True
-            candidates = [m for m in _nvidia_discover() if m not in tried][:4]
+            candidates = [m for m in _nvidia_discover() if m not in tried][:6]
 
     raise UserError(f"Ни одна модель NVIDIA не подошла. Последняя ошибка: {last_error}", 502)
 
@@ -422,7 +440,11 @@ class handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         provider = "nvidia" if NVIDIA_API_KEY else "gemini"
+        if "models" in (self.path or "") and NVIDIA_API_KEY:
+            self._json(200, {"fast_first": _nvidia_list_models()[:40]})
+            return
         self._json(200, {
+            "working_model": _nvidia_working,
             "version": VERSION,
             "provider": provider,
             "model": NVIDIA_MODEL if provider == "nvidia" else (os.environ.get("GEMINI_MODEL") or "auto"),
