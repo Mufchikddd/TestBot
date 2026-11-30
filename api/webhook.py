@@ -1,17 +1,24 @@
 import json
 import os
 import re
+import sys
 from http.server import BaseHTTPRequestHandler
 from urllib import request as urlrequest
+from urllib.parse import quote
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _blocklist import BLOCKED_MESSAGE, is_blocked  # noqa: E402
 
 TOKEN = os.environ.get("BOT_TOKEN", "")
 SECRET = os.environ.get("WEBHOOK_SECRET", "")
+APP_URL = os.environ.get("APP_URL", "https://testbot-sigma-navy.vercel.app").rstrip("/")
 URL_RE = re.compile(r"https://\S+")
 
 WELCOME = (
-    "Привет! Пришли ссылку на тест (https://...), "
-    "и я открою его прямо здесь, внутри Telegram.\n\n"
-    "Например: https://naurok.com.ua/test/join?gamecode=6459580"
+    "Привет! Это мини-браузер с помощником Gemini.\n\n"
+    "Нажми кнопку, вставь ссылку на сайт, и я сделаю краткое содержание "
+    "или отвечу на твой вопрос по странице. Можно и просто прислать ссылку сюда.\n\n"
+    "Тесты и квизы открывать нельзя."
 )
 
 
@@ -25,6 +32,10 @@ def tg(method, payload):
         return resp.read()
 
 
+def app_button(label, url=APP_URL):
+    return {"inline_keyboard": [[{"text": label, "web_app": {"url": url}}]]}
+
+
 def handle_update(update):
     message = update.get("message")
     if not message:
@@ -33,24 +44,31 @@ def handle_update(update):
     text = message.get("text", "")
 
     if text.startswith("/start"):
-        tg("sendMessage", {"chat_id": chat_id, "text": WELCOME})
+        tg("sendMessage", {
+            "chat_id": chat_id,
+            "text": WELCOME,
+            "reply_markup": app_button("Открыть браузер"),
+        })
         return
 
     match = URL_RE.search(text)
     if not match:
         tg("sendMessage", {
             "chat_id": chat_id,
-            "text": "Не вижу ссылки. Пришли ссылку, которая начинается с https://",
+            "text": "Пришли ссылку, которая начинается с https://",
+            "reply_markup": app_button("Открыть браузер"),
         })
         return
 
     url = match.group(0)
+    if is_blocked(url):
+        tg("sendMessage", {"chat_id": chat_id, "text": BLOCKED_MESSAGE})
+        return
+
     tg("sendMessage", {
         "chat_id": chat_id,
         "text": "Готово, жми кнопку:",
-        "reply_markup": {
-            "inline_keyboard": [[{"text": "Открыть тест", "web_app": {"url": url}}]]
-        },
+        "reply_markup": app_button("Открыть страницу", f"{APP_URL}/?u={quote(url, safe='')}"),
     })
 
 

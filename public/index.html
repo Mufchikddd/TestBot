@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Мини-браузер</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-bg-color, #0f1115);
+    --text: var(--tg-theme-text-color, #f2f4f8);
+    --hint: var(--tg-theme-hint-color, #8b93a1);
+    --card: var(--tg-theme-secondary-bg-color, #191c22);
+    --accent: var(--tg-theme-button-color, #4f8cff);
+    --accent-text: var(--tg-theme-button-text-color, #fff);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); display: flex; flex-direction: column;
+         font: 15px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; }
+
+  /* верхняя строка с адресом */
+  .bar { display: flex; gap: 8px; padding: 10px; background: var(--card); }
+  .bar input { flex: 1; min-width: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid transparent;
+               background: var(--bg); color: var(--text); font-size: 15px; outline: none; }
+  .bar input:focus { border-color: var(--accent); }
+  .bar button { padding: 0 16px; border: 0; border-radius: 10px; background: var(--accent);
+                color: var(--accent-text); font-size: 15px; font-weight: 600; }
+  .bar button:disabled { opacity: .5; }
+
+  /* область страницы */
+  .stage { position: relative; flex: 1; min-height: 0; }
+  iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; display: none; }
+  .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+           text-align: center; padding: 24px; color: var(--hint); }
+
+  /* виджет сверху */
+  .widget { position: absolute; left: 10px; right: 10px; top: 10px; z-index: 5; background: var(--card);
+            border-radius: 16px; box-shadow: 0 8px 28px rgba(0,0,0,.35); overflow: hidden;
+            transform: translateY(-140%); opacity: 0; transition: transform .35s ease, opacity .25s ease; }
+  .widget.show { transform: translateY(0); opacity: 1; }
+  .w-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px 0;
+            font-size: 12px; color: var(--hint); text-transform: uppercase; letter-spacing: .04em; }
+  .w-close { background: none; border: 0; color: var(--hint); font-size: 20px; line-height: 1; padding: 0 2px; }
+  .w-short { padding: 4px 14px 10px; font-weight: 600; word-wrap: break-word; }
+  .w-short.error { color: #ff7b7b; font-weight: 500; }
+  .w-short.loading { color: var(--hint); font-weight: 500; animation: pulse 1.2s infinite; }
+  @keyframes pulse { 50% { opacity: .45; } }
+  .w-actions { padding: 0 14px 12px; }
+  .w-actions button { width: 100%; padding: 9px; border: 0; border-radius: 10px; background: var(--bg);
+                      color: var(--text); font-size: 14px; font-weight: 600; }
+  .w-full { max-height: 0; overflow: hidden; transition: max-height .35s ease; }
+  .widget.open .w-full { max-height: 62vh; overflow-y: auto; }
+  .w-full-inner { padding: 0 14px 12px; white-space: pre-wrap; word-wrap: break-word; color: var(--text); }
+  .w-ask { display: none; gap: 8px; padding: 0 14px 14px; }
+  .widget.open .w-ask { display: flex; }
+  .w-ask input { flex: 1; min-width: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid transparent;
+                 background: var(--bg); color: var(--text); font-size: 15px; outline: none; }
+  .w-ask button { padding: 0 14px; border: 0; border-radius: 10px; background: var(--accent);
+                  color: var(--accent-text); font-weight: 600; }
+
+  /* свёрнутая плашка, когда виджет закрыт */
+  .chip { position: absolute; top: 10px; right: 10px; z-index: 4; display: none; padding: 8px 14px; border: 0;
+          border-radius: 999px; background: var(--accent); color: var(--accent-text); font-weight: 600;
+          box-shadow: 0 4px 14px rgba(0,0,0,.35); }
+</style>
+</head>
+<body>
+  <div class="bar">
+    <input id="url" type="url" inputmode="url" placeholder="Вставь ссылку https://..." autocomplete="off">
+    <button id="go">Открыть</button>
+  </div>
+
+  <div class="stage">
+    <div class="empty" id="empty">Вставь ссылку сверху. Страница откроется здесь, а Gemini покажет главное в маленьком виджете. Тесты и квизы открывать нельзя.</div>
+    <iframe id="frame" sandbox="allow-scripts allow-same-origin allow-forms allow-popups" referrerpolicy="no-referrer"></iframe>
+
+    <button class="chip" id="chip">Главное</button>
+
+    <div class="widget" id="widget">
+      <div class="w-head"><span>Главное</span><button class="w-close" id="close" aria-label="Закрыть">×</button></div>
+      <div class="w-short loading" id="short">Читаю страницу...</div>
+      <div class="w-full"><div class="w-full-inner" id="full"></div></div>
+      <div class="w-ask" id="ask">
+        <input id="q" type="text" placeholder="Вопрос по странице">
+        <button id="askBtn">Спросить</button>
+      </div>
+      <div class="w-actions" id="actions" style="display:none">
+        <button id="toggle">Развернуть</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const tg = window.Telegram && Telegram.WebApp;
+  if (tg) { tg.ready(); tg.expand(); }
+  const $ = (id) => document.getElementById(id);
+  let currentUrl = "";
+
+  function setWidget(state) {
+    const w = $("widget");
+    if (state === "show") { w.classList.add("show"); $("chip").style.display = "none"; }
+    if (state === "hide") { w.classList.remove("show"); $("chip").style.display = currentUrl ? "block" : "none"; }
+  }
+  function setOpen(open) {
+    $("widget").classList.toggle("open", open);
+    $("toggle").textContent = open ? "Свернуть" : "Развернуть";
+  }
+  function showStatus(text, cls) {
+    const s = $("short");
+    s.className = "w-short " + (cls || "");
+    s.textContent = text;
+  }
+
+  async function run(question) {
+    const url = $("url").value.trim();
+    if (!url) { setWidget("show"); showStatus("Вставь ссылку.", "error"); $("actions").style.display = "none"; return; }
+    $("go").disabled = $("askBtn").disabled = true;
+    setOpen(false);
+    $("actions").style.display = "none";
+    showStatus("Читаю страницу...", "loading");
+    setWidget("show");
+    try {
+      const resp = await fetch("/api/summarize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ initData: tg ? tg.initData : "", url, question })
+      });
+      const data = await resp.json();
+      if (!data.ok) { showStatus(data.error || "Ошибка.", "error"); return; }
+      if (data.url !== currentUrl) {
+        currentUrl = data.url;
+        $("empty").style.display = "none";
+        $("frame").style.display = "block";
+        $("frame").src = currentUrl;      // страница открывается только после проверки сервером
+      }
+      showStatus(data.short, "");
+      $("full").textContent = data.full;
+      $("actions").style.display = "block";
+      $("ask").style.display = "";
+    } catch (e) {
+      showStatus("Нет связи с сервером.", "error");
+    } finally {
+      $("go").disabled = $("askBtn").disabled = false;
+    }
+  }
+
+  $("go").onclick = () => run("");
+  $("url").addEventListener("keydown", (e) => { if (e.key === "Enter") run(""); });
+  $("toggle").onclick = () => setOpen(!$("widget").classList.contains("open"));
+  $("close").onclick = () => setWidget("hide");
+  $("chip").onclick = () => setWidget("show");
+  $("askBtn").onclick = () => { const q = $("q").value.trim(); if (q) { setOpen(false); run(q); } };
+  $("q").addEventListener("keydown", (e) => { if (e.key === "Enter") $("askBtn").click(); });
+
+  const preset = new URLSearchParams(location.search).get("u");
+  if (preset) { $("url").value = preset; run(""); }
+</script>
+</body>
+</html>
