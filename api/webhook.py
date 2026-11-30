@@ -6,9 +6,6 @@ from http.server import BaseHTTPRequestHandler
 from urllib import request as urlrequest
 from urllib.parse import quote
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _blocklist import BLOCKED_MESSAGE, is_blocked  # noqa: E402
-
 TOKEN = os.environ.get("BOT_TOKEN", "")
 SECRET = os.environ.get("WEBHOOK_SECRET", "")
 APP_URL = os.environ.get("APP_URL", "https://testbot-sigma-navy.vercel.app").rstrip("/")
@@ -58,11 +55,6 @@ def handle_update(update):
             "text": "Пришли ссылку, которая начинается с https://",
             "reply_markup": app_button("Открыть браузер"),
         })
-        return
-
-    url = match.group(0)
-    if is_blocked(url):
-        tg("sendMessage", {"chat_id": chat_id, "text": BLOCKED_MESSAGE})
         return
 
     tg("sendMessage", {
